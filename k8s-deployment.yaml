@@ -1,0 +1,61 @@
+# -------- Deployment: define cómo correr los pods de la app --------
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: streamlit-app                # Nombre del Deployment
+  labels:
+    app: streamlit                   # Etiquetas para identificar recursos
+spec:
+  replicas: 1                        # Nº de réplicas (pods) de la app
+  selector:
+    matchLabels:
+      app: streamlit                 # Debe coincidir con los labels del template
+  template:                          # Plantilla de los pods que creará el Deployment
+    metadata:
+      labels:
+        app: streamlit               # Label que usarán los pods
+    spec:
+      containers:
+        - name: streamlit-container  # Nombre del contenedor dentro del pod
+          image: streamlit-app:latest          # Imagen de Docker a ejecutar
+          imagePullPolicy: IfNotPresent        # No volver a descargar si ya existe local
+          ports:
+            - containerPort: 8501              # Puerto expuesto por la app (Streamlit)
+          envFrom:
+            - secretRef:
+                name: llmops-secrets           # Cargar variables desde el Secret (API keys, etc.)
+          # --- Buenas prácticas opcionales ---
+          # resources:
+          #   requests: { cpu: "250m", memory: "256Mi" }   # Reserva mínima
+          #   limits:   { cpu: "500m", memory: "512Mi" }   # Límite máximo
+          # readinessProbe:                                 # La app está lista para recibir tráfico
+          #   httpGet:
+          #     path: /
+          #     port: 8501
+          #   initialDelaySeconds: 5
+          #   periodSeconds: 10
+          # livenessProbe:                                  # La app sigue viva
+          #   httpGet:
+          #     path: /
+          #     port: 8501
+          #   initialDelaySeconds: 15
+          #   periodSeconds: 20
+          # securityContext:
+          #   runAsNonRoot: true
+          #   runAsUser: 1000
+
+---
+# -------- Service: expone los pods dentro/fuera del clúster --------
+apiVersion: v1
+kind: Service
+metadata:
+  name: streamlit-service            # Nombre del Service
+spec:
+  type: LoadBalancer                 # Asigna IP externa (en cloud). En Minikube usar 'minikube tunnel'
+  selector:
+    app: streamlit                   # Enruta tráfico a pods con este label
+  ports:
+    - protocol: TCP
+      port: 80                       # Puerto externo del Service (lo que consumen los clientes)
+      targetPort: 8501               # Puerto del contenedor dentro del pod
+      # nodePort: 30080              # (Opcional) si type=NodePort, expone 30080 en los nodos

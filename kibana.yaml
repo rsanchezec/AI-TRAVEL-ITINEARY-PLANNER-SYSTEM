@@ -1,0 +1,40 @@
+---
+# -------------------- DEPLOYMENT --------------------
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kibana                     # Nombre del Deployment
+  namespace: logging               # Namespace donde se despliega
+spec:
+  replicas: 1                      # Número de réplicas (1 es suficiente en dev/lab)
+  selector:
+    matchLabels:
+      app: kibana                  # Selector: debe coincidir con las labels del template
+  template:
+    metadata:
+      labels:
+        app: kibana                # Label que identificarán los pods
+    spec:
+      containers:
+        - name: kibana             # Nombre del contenedor
+          image: docker.elastic.co/kibana/kibana:7.17.0   # Imagen oficial de Kibana
+          env:                     # Variables de entorno
+            - name: ELASTICSEARCH_HOSTS
+              value: http://elasticsearch:9200   # Endpoint de Elasticsearch (Service interno)
+          ports:
+            - containerPort: 5601  # Puerto por defecto de Kibana (interfaz web)
+
+---
+# -------------------- SERVICE --------------------
+apiVersion: v1
+kind: Service
+metadata:
+  name: kibana                     # Nombre del Service
+  namespace: logging
+spec:
+  type: NodePort                   # Expone el puerto en todos los nodos (ideal para Minikube/lab)
+  selector:
+    app: kibana                    # Conecta el Service a pods con label "app: kibana"
+  ports:
+    - port: 5601                   # Puerto interno del Service
+      nodePort: 30601              # Puerto accesible desde fuera del cluster (http://NODE_IP:30601)

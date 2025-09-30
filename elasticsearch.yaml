@@ -1,0 +1,73 @@
+---
+# -------------------- PERSISTENT VOLUME CLAIM --------------------
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: elasticsearch-pvc          # Nombre del PVC (almacenamiento persistente)
+  namespace: logging
+spec:
+  accessModes:
+    - ReadWriteOnce                # Solo puede ser montado en lectura/escritura por un nodo
+  resources:
+    requests:
+      storage: 2Gi                 # Cantidad de almacenamiento solicitada (2GB)
+  storageClassName: standard       # Clase de almacenamiento usada (depende del cluster)
+
+---
+# -------------------- DEPLOYMENT --------------------
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: elasticsearch              # Nombre del Deployment
+  namespace: logging
+spec:
+  replicas: 1                      # Réplicas (aquí 1 porque es un nodo único)
+  selector:
+    matchLabels:
+      app: elasticsearch
+  template:
+    metadata:
+      labels:
+        app: elasticsearch
+    spec:
+      containers:
+        - name: elasticsearch
+          image: docker.elastic.co/elasticsearch/elasticsearch:7.17.0   # Imagen de Elasticsearch
+          env:                                # Variables de entorno
+            - name: discovery.type
+              value: single-node              # Modo single-node (sin cluster multi-nodo)
+            - name: ES_JAVA_OPTS
+              value: "-Xms512m -Xmx512m"      # Configuración de heap de JVM
+            - name: xpack.security.enabled
+              value: "false"                  # Desactiva seguridad (útil para laboratorio/dev)
+          ports:
+            - containerPort: 9200             # Puerto de Elasticsearch (REST API)
+          resources:                          # Límites y requests de CPU/memoria
+            limits:
+              memory: "2Gi"
+              cpu: "1"
+            requests:
+              memory: "1Gi"
+              cpu: "500m"
+          volumeMounts:                       # Montaje del almacenamiento persistente
+            - mountPath: /usr/share/elasticsearch/data
+              name: elasticsearch-storage
+      volumes:
+        - name: elasticsearch-storage
+          persistentVolumeClaim:
+            claimName: elasticsearch-pvc      # PVC que definimos arriba
+
+---
+# -------------------- SERVICE --------------------
+apiVersion: v1
+kind: Service
+metadata:
+  name: elasticsearch              # Nombre del Service
+  namespace: logging
+spec:
+  selector:
+    app: elasticsearch             # Selecciona pods con esta etiqueta
+  ports:
+    - protocol: TCP
+      port: 9200                   # Puerto expuesto en el Service
+      targetPort: 9200             # Puerto del contenedor

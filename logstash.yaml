@@ -1,0 +1,76 @@
+---
+# -------------------- CONFIGMAP --------------------
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: logstash-config                  # Nombre del ConfigMap
+  namespace: logging                     # Namespace donde vive Logstash
+data:
+  logstash.conf: |                       # Archivo de configuración de Logstash
+    input {
+      beats {                            # Entrada tipo Beats (Filebeat envía aquí)
+        port => 5044                     # Puerto donde escucha Logstash
+      }
+    }
+
+    filter {
+      # Aquí podrías añadir filtros, por ejemplo grok, mutate, date, etc.
+      # Actualmente está vacío (pasa los logs tal cual)
+    }
+
+    output {
+      elasticsearch {
+        hosts => ["http://elasticsearch.logging.svc.cluster.local:9200"]  # URL de ES
+        index => "filebeat-%{+YYYY.MM.dd}"  # Nombre del índice (rotado por fecha diaria)
+      }
+    }
+
+---
+# -------------------- DEPLOYMENT --------------------
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: logstash                         # Nombre del Deployment
+  namespace: logging
+spec:
+  replicas: 1                            # Número de réplicas (1 es suficiente para inicio)
+  selector:
+    matchLabels:
+      app: logstash                      # Selector: empareja pods con esta etiqueta
+  template:
+    metadata:
+      labels:
+        app: logstash
+    spec:
+      containers:
+      - name: logstash
+        image: docker.elastic.co/logstash/logstash:7.17.0   # Imagen oficial de Logstash
+        ports:
+        - containerPort: 5044           # Puerto donde Filebeat se conecta
+        - containerPort: 9600           # Puerto de la API interna de Logstash (monitoring/health)
+        volumeMounts:
+        - name: config-volume
+          mountPath: /usr/share/logstash/pipeline/logstash.conf  # Ruta donde Logstash busca config
+          subPath: logstash.conf        # Solo monta el archivo logstash.conf desde el ConfigMap
+      volumes:
+      - name: config-volume
+        configMap:
+          name: logstash-config          # Nombre del ConfigMap creado arriba
+          items:
+          - key: logstash.conf
+            path: logstash.conf          # Archivo a montar dentro del contenedor
+
+---
+# -------------------- SERVICE --------------------
+apiVersion: v1
+kind: Service
+metadata:
+  name: logstash
+  namespace: logging
+spec:
+  selector:
+    app: logstash                        # Conecta el Service con pods que tengan esta etiqueta
+  ports:
+    - protocol: TCP
+      port: 5044                         # Puerto expuesto dentro del cluster
+      targetPort: 5044                   # Puerto del contenedor (beats input)

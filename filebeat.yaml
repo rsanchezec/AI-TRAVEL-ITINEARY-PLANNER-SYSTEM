@@ -1,0 +1,204 @@
+---
+# -------------------- CONFIGMAP --------------------
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: filebeat-config              # Nombre del ConfigMap
+  namespace: logging                 # Namespace donde se crea (logging)
+  labels:
+    k8s-app: filebeat
+data:
+  filebeat.yml: |-                   # Archivo de configuración principal de Filebeat
+    filebeat.inputs:
+    - type: container                # Indicamos que leerá logs de contenedores
+      paths:
+        - /var/log/containers/*.log  # Ruta en el host donde se almacenan logs de contenedores
+      processors:
+        - add_kubernetes_metadata:   # Añade metadata de Kubernetes a los logs (pod, namespace, etc.)
+            host: ${NODE_NAME}
+            matchers:
+            - logs_path:
+                logs_path: "/var/log/containers/"
+    processors:
+      - add_cloud_metadata:          # Añade información de la nube (si aplica)
+      - add_host_metadata:           # Añade metadata del host/nodo
+    output.logstash:                 # Configura salida a Logstash
+      hosts: ["logstash.logging.svc.cluster.local:5044"]  # Host y puerto del servicio de Logstash
+
+---
+# -------------------- DAEMONSET --------------------
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: filebeat
+  namespace: logging
+  labels:
+    k8s-app: filebeat
+spec:
+  selector:
+    matchLabels:
+      k8s-app: filebeat              # Selector: asegura que los pods tengan este label
+  template:
+    metadata:
+      labels:
+        k8s-app: filebeat            # Etiqueta para identificar los pods
+    spec:
+      serviceAccountName: filebeat   # Usa la ServiceAccount definida más abajo
+      terminationGracePeriodSeconds: 30
+      hostNetwork: true              # Usa red del host
+      dnsPolicy: ClusterFirstWithHostNet
+      containers:
+      - name: filebeat
+        image: docker.elastic.co/beats/filebeat:7.17.28  # Imagen de Filebeat
+        args: [ "-c", "/etc/filebeat.yml", "-e" ]        # Indica config y salida por stderr
+        env:
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName                   # Toma nombre del nodo para metadata
+        securityContext:
+          runAsUser: 0                                   # Corre como root (necesario para leer logs del host)
+          # En OpenShift podrías necesitar privileged: true
+        resources:                                       # Límites de CPU/memoria
+          limits:
+            memory: 200Mi
+          requests:
+            cpu: 100m
+            memory: 100Mi
+        volumeMounts:                                    # Volúmenes montados en el contenedor
+        - name: config
+          mountPath: /etc/filebeat.yml
+          readOnly: true
+          subPath: filebeat.yml
+        - name: data
+          mountPath: /usr/share/filebeat/data            # Guarda offsets para no reenviar logs
+        - name: varlibdockercontainers
+          mountPath: /var/lib/docker/containers          # Acceso a logs de Docker
+          readOnly: true
+        - name: varlog
+          mountPath: /var/log                            # Acceso a logs de pods/containers
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:                                       # Monta el ConfigMap filebeat-config
+          defaultMode: 0640
+          name: filebeat-config
+      - name: varlibdockercontainers
+        hostPath:
+          path: /var/lib/docker/containers               # Directorio del host
+      - name: varlog
+        hostPath:
+          path: /var/log                                 # Directorio del host
+      - name: data                                       # Guarda estado de lectura
+        hostPath:
+          path: /var/lib/filebeat-data
+          type: DirectoryOrCreate
+
+---
+# -------------------- RBAC (ClusterRoleBinding) --------------------
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: filebeat
+subjects:
+- kind: ServiceAccount
+  name: filebeat
+  namespace: logging
+roleRef:
+  kind: ClusterRole
+  name: filebeat
+  apiGroup: rbac.authorization.k8s.io
+
+---
+# -------------------- RBAC (RoleBinding) --------------------
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: filebeat
+  namespace: logging
+subjects:
+  - kind: ServiceAccount
+    name: filebeat
+    namespace: logging
+roleRef:
+  kind: Role
+  name: filebeat
+  apiGroup: rbac.authorization.k8s.io
+
+---
+# -------------------- RBAC (RoleBinding extra) --------------------
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: filebeat-kubeadm-config
+  namespace: logging
+subjects:
+  - kind: ServiceAccount
+    name: filebeat
+    namespace: logging
+roleRef:
+  kind: Role
+  name: filebeat-kubeadm-config
+  apiGroup: rbac.authorization.k8s.io
+
+---
+# -------------------- RBAC (ClusterRole) --------------------
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: filebeat
+  labels:
+    k8s-app: filebeat
+rules:
+- apiGroups: [""]                    # "" = API core
+  resources:                         # Recursos permitidos
+  - namespaces
+  - pods
+  - nodes
+  verbs:                             # Permisos: ver, listar, observar
+  - get
+  - watch
+  - list
+- apiGroups: ["apps"]
+  resources:
+    - replicasets
+  verbs: ["get", "list", "watch"]
+
+---
+# -------------------- RBAC (Role para leases) --------------------
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: filebeat
+  namespace: logging
+  labels:
+    k8s-app: filebeat
+rules:
+  - apiGroups: [ coordination.k8s.io ]
+    resources: [ leases ]            # Filebeat necesita crear/actualizar leases
+    verbs: ["get", "create", "update"]
+
+---
+# -------------------- RBAC (Role para kubeadm-config) --------------------
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: filebeat-kubeadm-config
+  namespace: logging
+  labels:
+    k8s-app: filebeat
+rules:
+  - apiGroups: [""]
+    resources: [ configmaps ]
+    resourceNames: [ kubeadm-config ]
+    verbs: ["get"]
+
+---
+# -------------------- ServiceAccount --------------------
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: filebeat
+  namespace: logging
+  labels:
+    k8s-app: filebeat
